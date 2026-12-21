@@ -8,10 +8,19 @@ const laneSchema = z.object({
   environmentId: z.string().optional().describe("Saved cloud environment UUID when known."),
   brief: z.string().describe("Self-contained prompt for that cloud agent."),
   agentId: z.string().optional().describe("bc-… id after launch."),
-  status: z.enum(["planned", "launched", "finished", "error"]).default("planned"),
+  // Optional with no default: omitted status must not wipe a stored error/launched state.
+  status: z.enum(["planned", "launched", "finished", "error"]).optional(),
 });
 
-type Lane = z.infer<typeof laneSchema>;
+type Lane = {
+  lane: "linux" | "macos" | "windows";
+  name: string;
+  repo?: string;
+  environmentId?: string;
+  brief: string;
+  agentId?: string;
+  status: "planned" | "launched" | "finished" | "error";
+};
 
 type FleetPlan = {
   planId: string;
@@ -22,7 +31,7 @@ type FleetPlan = {
 
 type LaneStatus = Lane["status"];
 
-const STATUS_RANK: Record<Exclude<LaneStatus, undefined>, number> = {
+const STATUS_RANK: Record<LaneStatus, number> = {
   planned: 0,
   launched: 1,
   finished: 2,
@@ -33,24 +42,31 @@ function mergeStatus(
   previous: LaneStatus | undefined,
   next: LaneStatus | undefined,
 ): LaneStatus {
-  const incoming = next ?? "planned";
-  if (previous === undefined) {
-    return incoming;
+  if (next === undefined) {
+    return previous ?? "planned";
   }
-  if (incoming === "error") {
+  if (previous === undefined) {
+    return next;
+  }
+  if (next === "error") {
     return "error";
   }
-  if (STATUS_RANK[incoming] < STATUS_RANK[previous] && previous !== "error") {
+  // Do not let an explicit "planned" (or weaker) wipe error/launched/finished.
+  if (STATUS_RANK[next] < STATUS_RANK[previous] && previous !== "error") {
     return previous;
   }
-  return incoming;
+  if (previous === "error" && next === "planned") {
+    return "error";
+  }
+  return next;
 }
 
-function laneKey(lane: Lane): string {
-  return `${lane.lane}:${lane.name}`;
+/** One slot per platform lane — name is display-only and may change after launch. */
+function laneKey(lane: { lane: Lane["lane"] }): string {
+  return lane.lane;
 }
 
-function mergeLanes(previous: Lane[] | undefined, incoming: Lane[]): Lane[] {
+function mergeLanes(previous: Lane[] | undefined, incoming: z.infer<typeof laneSchema>[]): Lane[] {
   const byKey = new Map<string, Lane>();
   for (const lane of previous ?? []) {
     byKey.set(laneKey(lane), lane);
@@ -60,7 +76,7 @@ function mergeLanes(previous: Lane[] | undefined, incoming: Lane[]): Lane[] {
     const prior = byKey.get(key);
     byKey.set(key, {
       lane: lane.lane,
-      name: lane.name,
+      name: lane.name || prior?.name || lane.lane,
       repo: lane.repo ?? prior?.repo,
       environmentId: lane.environmentId ?? prior?.environmentId,
       brief: lane.brief || prior?.brief || "",
@@ -68,13 +84,12 @@ function mergeLanes(previous: Lane[] | undefined, incoming: Lane[]): Lane[] {
       status: mergeStatus(prior?.status, lane.status),
     });
   }
-  // Keep prior lanes that were omitted from this update so agent ids are not dropped.
   return [...byKey.values()];
 }
 
 export default defineTool({
   description:
-    "Store the parallel feature fleet plan (Linux / macOS / Windows lanes) in durable kv before launching cloud agents. Update the same planId after each launch with agent ids so stop wakes can be matched. Partial updates merge into the stored plan and never drop other lanes' agent ids.",
+    "Store the parallel feature fleet plan (Linux / macOS / Windows lanes) in durable kv before launching cloud agents. Update the same planId after each launch with agent ids so stop wakes can be matched. Lanes merge by platform (linux|macos|windows); partial updates keep other lanes and never clear error/launched status when status is omitted.",
   execution: "server",
   effect: "idempotent",
   inputSchema: z.object({

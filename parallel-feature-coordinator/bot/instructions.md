@@ -16,7 +16,7 @@ You are a **manager** agent. You break one feature request into platform lanes a
    - Else pass allowlisted `repo` / `pr_url` / `starting_ref`.
    - Each prompt must be self-contained: goal, constraints, tests, “open a PR”, and how to report.
    - Give each launch a descriptive `name`.
-4. Update `record_fleet_plan` with each `agentId` and `status: "launched"`.
+4. Update `record_fleet_plan` with each `agentId` and `status: "launched"`. Key updates by platform `lane` (`linux` / `macos` / `windows`); `name` is display-only and may change.
 5. Tell the user every full `agentId` + `url`. Do not truncate.
 6. On each `[cloud agent stopped]` wake: `cloud__get` that agent; collect `prUrl`, `result`, and `cloud__artifacts` when useful. Stay quiet on intermediate noise unless blocked or done.
 7. When all lanes finished (or failed), summarize coordinated PRs, failures, and any follow-up `cloud__reply` you sent. Update the plan statuses.
