@@ -20,22 +20,26 @@ const channel: ChannelDefinition<GitHubChannelState> = githubChannel({
     permissions: "pr-write",
   },
   onPullRequest: (ctx, pr) => {
-    if (!watches(ctx.repository.fullName) || pr.draft || pr.merged) {
+    if (!watches(ctx.repository.fullName) || pr.merged) {
       return null;
     }
-    if (pr.action === "labeled" && pr.label?.name === BUILD_LABEL) {
-      return {
-        auth: defaultGitHubAuth(ctx),
-        title: `iOS build ${ctx.repository.fullName}#${pr.number}`,
-        message: [
-          `PR labeled \`${BUILD_LABEL}\`: ${pr.url}`,
-          "Launch a macOS cloud agent to build for the iOS Simulator (no signing),",
-          "run UI tests when present, record the simulator, and attach evidence to this PR.",
-          "Use the ios-simulator-build and pr-screen-recording skills.",
-        ].join("\n"),
-      };
+    // Drafts are allowed: simulator builds do not need a review-ready PR.
+    if (pr.action !== "labeled" || pr.label?.name !== BUILD_LABEL) {
+      return null;
     }
-    return null;
+    return {
+      auth: defaultGitHubAuth(ctx),
+      title: `iOS build ${ctx.repository.fullName}#${pr.number}`,
+      message: [
+        `PR labeled \`${BUILD_LABEL}\`: ${pr.url}`,
+        pr.draft ? "PR is still a draft; continue with an unsigned simulator build anyway." : "",
+        "Launch a macOS cloud agent to build for the iOS Simulator (no signing),",
+        "run UI tests when present, record the simulator, and attach evidence to this PR.",
+        "Use the ios-simulator-build and pr-screen-recording skills.",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    };
   },
   onComment: (ctx, comment) => {
     if (ctx.conversation.kind !== "pull_request") {

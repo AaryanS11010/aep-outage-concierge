@@ -11,16 +11,70 @@ const laneSchema = z.object({
   status: z.enum(["planned", "launched", "finished", "error"]).default("planned"),
 });
 
+type Lane = z.infer<typeof laneSchema>;
+
 type FleetPlan = {
   planId: string;
   feature: string;
-  lanes: z.infer<typeof laneSchema>[];
+  lanes: Lane[];
   updatedAt: string;
 };
 
+type LaneStatus = Lane["status"];
+
+const STATUS_RANK: Record<Exclude<LaneStatus, undefined>, number> = {
+  planned: 0,
+  launched: 1,
+  finished: 2,
+  error: 2,
+};
+
+function mergeStatus(
+  previous: LaneStatus | undefined,
+  next: LaneStatus | undefined,
+): LaneStatus {
+  const incoming = next ?? "planned";
+  if (previous === undefined) {
+    return incoming;
+  }
+  if (incoming === "error") {
+    return "error";
+  }
+  if (STATUS_RANK[incoming] < STATUS_RANK[previous] && previous !== "error") {
+    return previous;
+  }
+  return incoming;
+}
+
+function laneKey(lane: Lane): string {
+  return `${lane.lane}:${lane.name}`;
+}
+
+function mergeLanes(previous: Lane[] | undefined, incoming: Lane[]): Lane[] {
+  const byKey = new Map<string, Lane>();
+  for (const lane of previous ?? []) {
+    byKey.set(laneKey(lane), lane);
+  }
+  for (const lane of incoming) {
+    const key = laneKey(lane);
+    const prior = byKey.get(key);
+    byKey.set(key, {
+      lane: lane.lane,
+      name: lane.name,
+      repo: lane.repo ?? prior?.repo,
+      environmentId: lane.environmentId ?? prior?.environmentId,
+      brief: lane.brief || prior?.brief || "",
+      agentId: lane.agentId ?? prior?.agentId,
+      status: mergeStatus(prior?.status, lane.status),
+    });
+  }
+  // Keep prior lanes that were omitted from this update so agent ids are not dropped.
+  return [...byKey.values()];
+}
+
 export default defineTool({
   description:
-    "Store the parallel feature fleet plan (Linux / macOS / Windows lanes) in durable kv before launching cloud agents. Update the same planId after each launch with agent ids so stop wakes can be matched.",
+    "Store the parallel feature fleet plan (Linux / macOS / Windows lanes) in durable kv before launching cloud agents. Update the same planId after each launch with agent ids so stop wakes can be matched. Partial updates merge into the stored plan and never drop other lanes' agent ids.",
   execution: "server",
   effect: "idempotent",
   inputSchema: z.object({
@@ -33,8 +87,8 @@ export default defineTool({
     const previous = (await ctx.host.kv.get(key)) as FleetPlan | undefined;
     const next: FleetPlan = {
       planId: input.planId,
-      feature: input.feature,
-      lanes: input.lanes,
+      feature: input.feature || previous?.feature || "",
+      lanes: mergeLanes(previous?.lanes, input.lanes),
       updatedAt: new Date().toISOString(),
     };
     await ctx.host.kv.put(key, next);
